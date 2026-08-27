@@ -1,0 +1,71 @@
+name: build-dm-worker
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-dm-worker-linux-arm64:
+    name: dm-worker linux/arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GOOS: linux
+      GOARCH: arm64
+    steps:
+      - name: Checkout dm-test-qw
+        uses: actions/checkout@v4
+
+      - name: Checkout tiflow v8.5.7
+        uses: actions/checkout@v4
+        with:
+          repository: pingcap/tiflow
+          ref: v8.5.7
+          fetch-depth: 0
+          path: tiflow
+
+      - name: Apply and verify schema-tracker patch
+        run: |
+          set -euo pipefail
+          cp tracker.go.patch tiflow/
+          cd tiflow
+          git apply --check tracker.go.patch
+          git apply tracker.go.patch
+          rm tracker.go.patch
+          echo "--- patched region ---"
+          sed -n '1040,1065p' dm/pkg/schema/tracker.go
+          cd ..
+          # Patched result must be byte-identical to the committed fixed copy
+          cmp source/dm/pkg/schema/tracker.go tiflow/dm/pkg/schema/tracker.go
+          echo "patch applied cleanly and matches committed fixed file"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: tiflow/go.mod
+          cache: true
+          cache-dependency-path: tiflow/go.sum
+
+      - name: Build dm-worker (CGO off, via official Makefile)
+        working-directory: tiflow
+        run: |
+          set -euo pipefail
+          make dm-worker
+          ls -lh bin/dm-worker
+
+      - name: Verify binary architecture
+        working-directory: tiflow
+        run: |
+          set -euo pipefail
+          file bin/dm-worker | grep -q "ARM aarch64"
+          file bin/dm-worker
+          sha256sum bin/dm-worker
+
+      - name: Upload dm-worker artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dm-worker-v8.5.7-linux-arm64
+          path: tiflow/bin/dm-worker
+          if-no-files-found: error
